@@ -28,6 +28,33 @@
  * OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
  * OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
  */
+/*
+ * TuneURL web SDK (proof of concept)
+ *
+ * The reusable part of the web player: it plays a station stream, looks for
+ * the trigger sound in the audio it plays, fingerprints the audio after the
+ * trigger, asks the TuneURL match server which turl it is, and reports
+ * listener interactions. It has no microphone path: it only reads the audio
+ * it plays itself.
+ *
+ * Load this file BEFORE demo-player.js. Both are classic scripts that share
+ * global variables; this is a proof of concept, not yet a packaged module.
+ *
+ * Main entry points:
+ *   initTriggerAudio(url)            load and prepare the trigger sound
+ *   new AudioStreamPlayer(url, cb)   play a stream and feed decoded audio to cb
+ *   audioStream_load                 the callback to pass as cb
+ *   new ContinuousCaller()           runs generateDataEntries() and
+ *                                    findTriggerSound() in a loop
+ *   activeAudioTags.liveTags         turls found so far, with their play time
+ *   reportUserInteraction(id, type)  report heard / interested / uninterested
+ *
+ * The page must provide updatePocTitle(totalPlayTimeMs), which the player
+ * calls as it plays (demo-player.js does).
+ *
+ * Settings that are still hard-coded for TuneURL's test setup: base_host,
+ * the trigger sound URLs, the match server and interests endpoints.
+ */
 "use strict";
 const uniqueUserId = Math.floor(Math.random() * 1e12).toString().padStart(16, '0');
 
@@ -45,17 +72,7 @@ const LIBRETIME_TRIGGERSOUND_AUDIO_URL = "https://icecastmediatest.s3.us-east-1.
 //base_host + "/audio/10240-triggersound.wav";
 
 // const TRIGGERSOUND_AUDIO_URL =  base_host + "/audio/10240-triggersound.wav";
-document.addEventListener('DOMContentLoaded', function () {
-    // Select the first item in the dropdown
-    let firstItem = document.querySelector('.dropdown-item');
-
-    // Highlight the first item as active
-    firstItem.classList.add('active');
-    document.getElementById('selectedItem').textContent = firstItem.textContent;
-
-});
 const IF_LOAD_FROM_URL = true;
-const APP_TITLE = "Audio Demo Test";
 const fingerprint_version = new URLSearchParams(window.location.search).get('V') || '1';
 
 const AMPLITUDE_SIZE = 512;
@@ -394,31 +411,6 @@ function parseResponseTextDataAsJSON(text, prefix, errMsg) {
     }
     if (data.message) throw Error(data.message);
     return data
-}
-async function getStreamURL() {
-    let streamUrl;
-    document.querySelectorAll('.dropdown-item').forEach(item => {
-        item.addEventListener('click', async function (event) {
-            event.preventDefault(); // Prevent default link behavior
-            // Get the clicked item
-            let selectedItem = this;
-
-            // Update the selected value display
-            document.getElementById('selectedItem').textContent = selectedItem.textContent;
-
-            document.getElementById("logoImage").src = selectedItem.getAttribute('data-src');
-            // Optionally, highlight the selected item (remove from other items)
-            document.querySelectorAll('.dropdown-item').forEach(i => i.classList.remove('active'));
-            selectedItem.classList.add('active');
-            LOAD_FROM_THIS_URL = selectedItem.getAttribute('data-value');
-            console.log(selectedItem.getAttribute('data-value'));  // Logs the text of the clicked item
-            streamUrl = LOAD_FROM_THIS_URL;
-            console.log("streamUrl 1st ", streamUrl);
-            await startCanvas();
-        });
-    });
-    console.log("streamUrl 2nd ", streamUrl);
-    return streamUrl;
 }
 // press audioStream buffer
 async function audioStream_load(audioData) {
@@ -1209,172 +1201,9 @@ function getAudioBufferChannelData(audioBuffer, duration, sampleRate) {
     return audioData
 }
 
-//=======================================================================
-// back end C process to show / hide modal
-var timerForPopupToHideModal = null;
-var modalPopupElement = null;
-function getModalPopupElement() {
-    if (modalPopupElement === null) {
-        modalPopupElement = jQuery("div#thisModal")
-    }
-    return modalPopupElement
-}
-
-function convertMillisecondsToTime(ms) {
-    // Calculate total seconds
-    let totalSeconds = Math.floor(ms / 1000);
-
-    // Calculate minutes and seconds
-    let minutes = Math.floor(totalSeconds / 60);
-    let seconds = totalSeconds % 60;
-
-    // Pad minutes and seconds with leading zeros if needed
-    minutes = minutes.toString().padStart(2, '0');
-    seconds = seconds.toString().padStart(2, '0');
-
-    return `${minutes}:${seconds}`;
-}
-
-function updatePocTitle(totalPlayTime) {
-    var content = convertMillisecondsToTime(totalPlayTime);
-    document.getElementById("pocTitle").innerHTML = content;
-}
-
-function procToTerminatePopupModal() {
-    if (timerForPopupToHideModal !== null) {
-        clearTimeout(timerForPopupToHideModal);
-        timerForPopupToHideModal = null
-    }
-    getModalPopupElement().modal("hide");
-    activeUrl = null;
-    liveState = LIVE_WAIT_NEXT_TRIGGER;
-}
-
-async function activateChannelModal(btnumber, title) {
-    console.log("currentTag", currentTag);
-    if (!navigator.webdriver) {
-        // report api
-        reportUserInteraction(currentTag.id, "heard");
-
-        getModalPopupElement().modal("show");
-        jQuery(".modal-title").html(title);
-        timerForPopupToHideModal = setTimeout(procToTerminatePopupModal, 7e3);
-        console.log('Running in real browser');
-    } else {
-        console.log('Running in headless mode so skipping modal activation');
-        // If running in headless mode, we can directly execute the channel modal without showing the popup
-    }
-    return true
-}
-
-function displaySpinner(isDisplay) {
-    if (isDisplay) {
-        spinnerGif.style = "display:block"
-    } else {
-        spinnerGif.style = "display:none"
-    }
-}
-
-function executeChannelModal(iRef, noFocus) {
-    if (parseInt(iRef) > 0) {
-        reportUserInteraction(currentTag.id, "interested");
-        if (activeUrl) {
-            if (noFocus) {
-                window.open(activeUrl, "_blank", 'noopener,noreferrer');
-            } else {
-                window.open(activeUrl, "_blank").focus();
-            }
-
-        }
-        activeUrl = null;
-    } else {
-        reportUserInteraction(currentTag.id, "uninterested");
-    }
-    procToTerminatePopupModal();
-}
-
-async function showPopupByAudioStream(totalPlayTime) {
-    if (timerForPopupToHideModal !== null) return; // popup already visible
-
-    let threshold = 15000;
-
-    for (let i = 0; i < activeAudioTags.liveTags.length; i++) {
-        let diff = totalPlayTime - activeAudioTags.liveTags[i].dataPosition;
-
-        if (diff > 0 && diff <= threshold) {
-            activeUrl = activeAudioTags.liveTags[i].info;
-            currentTag = activeAudioTags.liveTags[i];
-            console.log(" Tuneurl.type ", activeAudioTags.liveTags[i].type);
-            console.log(" activeUrl ", activeUrl);
-            if (activeAudioTags.liveTags[i].type !== "API_call") {
-                activeAudioTags.liveTags.splice(i, 1);
-                activateChannelModal(0, currentTag.description);
-            } else {
-                activeAudioTags.liveTags.splice(i, 1);
-                executeChannelModal(1, true);
-            }
-
-            break;
-        }
-    }
-}
-
-// =============================================
-function showHidePlayButton(isDisplay) {
-    if (isDisplay) {
-        playButtonObject.style = "display:block"
-    } else {
-        playButtonObject.style = "display:none"
-    }
-}
-
 function showMethodRunTime(title, atStart, atEnd) {
     var diff = atEnd - atStart;
     console.log(`Runtime: ${title}, s:${atStart}, e:${atEnd}, d:${diff}`)
-}
-
-async function playonclick() {
-    if (!audioStreamPlayer.isPlaying) {
-        try {
-            await audioStreamPlayer.play();
-            // setButtonPlayOrPause(false);
-        } catch (error) {
-            console.error(`Error streaming audio play: ${error}`);
-        }
-    }
-    else {
-        try {
-            await audioStreamPlayer.pause();
-            // setButtonPlayOrPause(true);
-        } catch (error) {
-            console.error(`Error streaming audio pause: ${error}`);
-        }
-    }
-
-    return true
-}
-
-async function doLogin() {
-    var element = document.getElementById("usertoken");
-    var data = element.value || "${token}";
-    isJWTloaded = false;
-    if (data !== "${token}") {
-        userToken = data;
-        isJWTloaded = true;
-        console.log(JSON.stringify({
-            userId: 17001002,
-            JWT: userToken
-        }))
-    }
-}
-
-function initVariables() {
-    triggerAudioData = null;
-    spinnerGif = document.getElementById("spinner");
-    playButtonObject = document.getElementById("play");
-    consecutiveMatchCount = 0;
-    adaptiveNoiseFloor = null;
-    noiseFloorCalibrationBuffer.length = 0;
 }
 
 async function initTriggerAudio(triggerAudioUrl) {
@@ -1412,39 +1241,3 @@ async function initTriggerAudio(triggerAudioUrl) {
     }
 }
 
-async function startCanvas() {
-    console.log("startCanvas");
-    initVariables();
-    displaySpinner(true);
-    console.log("LOAD_FROM_THIS_URL 4th ", LOAD_FROM_THIS_URL);
-    await doLogin();
-    if (isJWTloaded) {
-        const isSharpStream = LOAD_FROM_THIS_URL.includes("direct.sharp-stream.com/live");
-        const trigger_url = isSharpStream ? ttns_triggersound_url : LIBRETIME_TRIGGERSOUND_AUDIO_URL;
-        await initTriggerAudio(trigger_url);
-        if (IF_LOAD_FROM_URL) {
-            audioStreamURL = new URLSearchParams(window.location.search).get('streamUrl') || LOAD_FROM_THIS_URL;
-        } else {
-            audioStreamURL = TEST_MP3_FILE;
-        }
-        audioStreamPlayer = new AudioStreamPlayer(audioStreamURL, audioStream_load);
-
-        const caller = new ContinuousCaller();
-
-        // start process A to generate the dataEntry of STREAM_DURATION
-        caller.start_generateDataEntries();
-        caller.addEventListener('generateDataEntries_end', () => {
-            caller.start_generateDataEntries();
-        });
-        // start process B to find the trigerSound
-        caller.start_findTriggerSound();
-        caller.addEventListener('findTriggerSound_end', () => {
-            caller.start_findTriggerSound();
-        });
-
-        // start process C to show pop-up/notification by the TurnUrlTags
-        setInterval(() => showPopupByAudioStream(audioStreamPlayer.totalPlayTime), 100);
-        showHidePlayButton(true);
-    }
-    displaySpinner(false)
-}

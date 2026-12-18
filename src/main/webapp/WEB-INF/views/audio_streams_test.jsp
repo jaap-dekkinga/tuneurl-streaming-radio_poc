@@ -240,7 +240,9 @@
 	<canvas id="background"></canvas>
 
 </body>
-<script type="text/javascript" src="/js/audio-demo.js"></script>
+<!-- TuneURL web SDK first, then the demo player that uses it. See README.md. -->
+<script type="text/javascript" src="/js/tuneurl-sdk.js"></script>
+<script type="text/javascript" src="/js/demo-player.js"></script>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/simplex-noise/2.4.0/simplex-noise.min.js"></script>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/chroma-js/2.1.0/chroma.min.js"></script>

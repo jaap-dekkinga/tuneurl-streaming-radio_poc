@@ -1,5 +1,7 @@
 ### About OneSecondAudioStreamController
 
+> **Note (December 2026):** this is a 2024 note. The line numbers below refer to `audio-demo.js` and `pretty-audio-demo.js` at commit `85e462a`. Those files have since been split into `src/main/webapp/js/tuneurl-sdk.js` (the SDK) and `src/main/webapp/js/demo-player.js` (the demo). See the [README](../README.md).
+
 #### QUESTION
 
 ```s

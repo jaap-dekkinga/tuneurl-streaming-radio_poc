@@ -1,234 +1,113 @@
-### tuneurl-poc - owner: Jaap Dekkinga
+# TuneURL streaming radio proof of concept
 
-Stream Radio POC - Java TuneUrl API server
+Owner: Jaap Dekkinga
 
-Implementation of Swagger API here: `/src/main/webapp/v3/v3tuneurlpoc.json`
+This repository is the proof of concept for TuneURL on web radio. A listener plays a station's stream in the browser. When a trigger sound plays on air, the player recognizes the turl that follows it and asks the listener if they want to open its link.
 
-This is a Maven based project. It is a special version of my upwork gig project at [https://www.upwork.com/services/product/development-it-maven-based-api-service-built-with-java-and-spring-boot-1712920965715886080?ref=fl_profile](https://www.upwork.com/services/product/development-it-maven-based-api-service-built-with-java-and-spring-boot-1712920965715886080?ref=fl_profile)
+The repository holds three things. Only the first is the SDK.
 
+| Part | What it is | Where |
+| --- | --- | --- |
+| **TuneURL web SDK** | The reusable detection code: plays the stream, finds the trigger sound, fingerprints the audio after it, asks the match server which turl it is, and reports listener interactions | [`src/main/webapp/js/tuneurl-sdk.js`](src/main/webapp/js/tuneurl-sdk.js) |
+| **Demo integration** | An example web player built on the SDK: station picker, play button and the Yes / No pop-up. A station replaces this with its own player and branding | [`src/main/webapp/WEB-INF/views/audio_streams_test.jsp`](src/main/webapp/WEB-INF/views/audio_streams_test.jsp) and [`src/main/webapp/js/demo-player.js`](src/main/webapp/js/demo-player.js) |
+| **Backend** | The Java API server that serves the demo page and extracts fingerprints, plus the C++ fingerprint module it calls | [`src/main/java/`](src/main/java/com/tuneurl/webrtc/util) and [`jni/`](jni) |
 
-### 1. Dependency
+> This is a working proof of concept, not a finished product. The SDK and the demo are still classic browser scripts that share global variables, and some settings are hard-coded for TuneURL's test stations (see [What is still hard-coded](#what-is-still-hard-coded)).
 
-[How to install Apache2](https://ubuntu.com/server/docs/how-to-install-apache2)
+## How the parts work together
 
-[How To Install the Apache Web Server on Ubuntu 22.04](https://www.digitalocean.com/community/tutorials/how-to-install-the-apache-web-server-on-ubuntu-22-04)
-
-[Java 1.8](https://www.oracle.com/ph/java/technologies/javase/javase8-archive-downloads.html)
-
-[Maven 3.8.8](https://archive.apache.org/dist/maven/maven-3/3.8.8/binaries/apache-maven-3.8.8-bin.tar.gz)
-
-[MySQL 8.0.36](https://dev.mysql.com/downloads/mysql/8.0.html)
-
-[GNU Wget 1.21.2](https://www.gnu.org/software/wget/)
-
-[ffmpeg version 4.4.2](https://www.ffmpeg.org/download.html)
-
-### 2. Deployment on local machine with Ubuntu 22.04 LTS (it works on Ubuntu 20.04 LTS before)
-
-#### 2.1 Install basic development tools
-
-2. 1. Install java and maven and create `.bash_aliases` on the home folder (`/home/ubuntu/.bash_aliases` for user `ubuntu`)
-
-2. 2. Sample `.bash_aliases` as follows:
-
-```bash
-#! /bin/bash
-
-export DB_SCHEMA=poctuneurl
-export SPRING_DATASOURCE_URL=jdbc:mysql://localhost:3306/$DB_SCHEMA
-export MYSQL_URL=jdbc:mysql://localhost:3306/$DB_SCHEMA
-export SPRING_PROFILES_ACTIVE=production
-export SPRING_PORT=8281
-export PORT=8281
-
-export JAVA_HOME=/opt/java/jdk1.8.0_231
-
-export M2_HOME=/opt/maven/apache-maven-3.8.8
-
-# Take a note about period inserted on PATH (E.g. "games:.:/snap"). It enable to run script on local path like:
-#   `build.sh clean` instead of
-# `./build.sh clean`
-export PATH=$JAVA_HOME/bin:$M2_HOME/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:/usr/games:/usr/local/games:.:/snap/bin
+```text
+Station stream (HTTPS, CORS allowed)
+        |
+        v
++-----------------------------  browser  ------------------------------+
+|  demo-player.js (demo)             tuneurl-sdk.js (SDK)              |
+|  - station picker, play button ->  - AudioStreamPlayer plays stream  |
+|  - startCanvas() starts the SDK    - findTriggerSound() finds trigger|
+|  - Yes / No pop-up, 7 s timeout <- - activeAudioTags.liveTags        |
++----------------------------------------------------------------------+
+        |                                    |
+        | POST /dev/v3/extractfingerprint    | search-fingerprint, interests
+        v                                    v
+  Java API server (this repo)          TuneURL match and reporting APIs (AWS)
+  + jni/ fingerprint module
 ```
 
-3. Other build tools and utilities (E.g. wget and ffmpeg)
+1. The demo page calls `startCanvas()`. It loads the trigger sound with the SDK's `initTriggerAudio()` and starts `AudioStreamPlayer` on the chosen stream.
+2. The SDK's `ContinuousCaller` runs two loops: `generateDataEntries()` cuts the played audio into 1.5-second pieces, and `findTriggerSound()` compares each piece with the trigger sound.
+3. After a trigger, the SDK sends the audio that follows to `POST /dev/v3/extractfingerprint` on the Java server, then asks the TuneURL match server (`search-fingerprint`) which turl it is. A match goes into `activeAudioTags.liveTags`.
+4. Every 100 ms the demo's `showPopupByAudioStream()` checks `liveTags` and shows the pop-up. Yes opens the link in a new tab. The SDK's `reportUserInteraction()` reports heard, interested or uninterested.
+
+## The SDK: `tuneurl-sdk.js`
+
+What a station integration uses:
+
+| Name | What it does |
+| --- | --- |
+| `initTriggerAudio(url)` | Loads and prepares the trigger sound |
+| `new AudioStreamPlayer(url, audioStream_load)` | Plays a stream and passes the decoded audio to the SDK |
+| `new ContinuousCaller()` | Runs `generateDataEntries()` and `findTriggerSound()` in a loop |
+| `activeAudioTags.liveTags` | The turls found so far, each with its play position |
+| `reportUserInteraction(id, type)` | Reports `heard`, `interested` or `uninterested` |
+
+The page must define `updatePocTitle(totalPlayTimeMs)`, which the player calls while it plays. Load `tuneurl-sdk.js` before any page script that uses it.
+
+The trigger detection settings (`NCC_THRESHOLD`, `SPECTRAL_THRESHOLD`, `SCORE_TO_MATCH`, `MATCH_VOTES_REQUIRED`) are at the top of the "enhanced trigger detection" section.
+
+## The demo integration: `audio_streams_test.jsp` and `demo-player.js`
+
+- **`audio_streams_test.jsp`**: the page served at `/`. It holds the station dropdown, the logo, the play button, the pop-up markup and the animated background. It loads `tuneurl-sdk.js`, then `demo-player.js`.
+- **`demo-player.js`**: `startCanvas()` and `getStreamURL()` (station picker), the play and pause button, the spinner, the login token, and the pop-up logic (`showPopupByAudioStream()`, `activateChannelModal()`, `executeChannelModal()`).
+
+To try another stream, open the page with `?streamUrl=<https stream URL>`. Add `?V=2` to send version 2 fingerprints.
+
+## What is still hard-coded
+
+All in `tuneurl-sdk.js`:
+
+- `base_host`: the Java API server, `https://streaming.tuneurl-demo.com`
+- The trigger sound URLs: `ttns_triggersound_url` and `LIBRETIME_TRIGGERSOUND_AUDIO_URL`
+- The match server: `https://pnz3vadc52.execute-api.us-east-2.amazonaws.com/dev/search-fingerprint`
+- The interests (reporting) endpoint: `https://65neejq3c9.execute-api.us-east-2.amazonaws.com/interests`
+- The default stream: `LOAD_FROM_THIS_URL`
+
+Next step for the pilot: move these into one settings object that the page passes to the SDK.
+
+## Repository map
+
+| Path | What it holds |
+| --- | --- |
+| `src/main/webapp/js/tuneurl-sdk.js` | **SDK** |
+| `src/main/webapp/js/demo-player.js` | **Demo**: player logic |
+| `src/main/webapp/WEB-INF/views/audio_streams_test.jsp` | **Demo**: the page |
+| `src/main/webapp/assets/`, `css/` | **Demo**: logos, background, styles |
+| `src/main/webapp/audio/` | Trigger sounds and a sample stream recording |
+| `src/main/webapp/v3/`, `js/swagger-*` | Swagger UI and the API definition (`v3/v3tuneurlpoc.json`) |
+| `src/main/java/com/tuneurl/webrtc/util/` | **Backend**: Java Spring Boot API server (controllers, services, database models) |
+| `jni/` | **Backend**: C++ fingerprint module (`fingerprintexec`) and its `Makefile` |
+| `script/`, `audio/` | Shell scripts the server runs from `/home/ubuntu/audio/`; `script/` is the copy the setup uses |
+| `db/` | MySQL schema, seed data and setup screenshots |
+| `setup-builder/`, `setup.sh`, `build.sh`, `run.sh`, `kill.sh`, `refresh.sh` | Server install, build, start and stop scripts |
+| `lib/` | The `authsdk` JAR the server depends on |
+| `tuneurl/.m2/` | Maven cache mounted by `docker-compose.yml` |
+| `docs/` | Architecture PDF, [server setup](docs/server-setup.md), [notes on the matching code](docs/OneSecondAudioStreamController.md) |
+
+## Run it
+
+The full Ubuntu install (Java 8, Maven, MySQL, ffmpeg, the fingerprint module) is in [docs/server-setup.md](docs/server-setup.md). After setup:
 
 ```bash
-
-sudo -i
-
-apt update
-apt install -y build-essential autoconf libtool pkg-config git cmake ssh curl dbus-x11 --fix-missing
-apt install -y net-tools
-apt install -y apache2
-
-# stop mysql first so we can setup correct password and database
-apt install -y mysql-server mysql-client
-systemctl stop mysql
-
-apt install -y ffmpeg
-
-exit
-
+./run.sh     # builds target/webrtc.util-1.1.1.jar if needed and starts the server on port 8281
+./kill.sh    # stops it
 ```
 
-### 4. Setup initial poctuneurl database
+Open `http://localhost:8281/` for the demo player and `/v3/swagger` for the Swagger UI.
 
-#### 4.1 MySQL password setup
+## Deploy
 
-```bash
-sudo -i
+On a push to `main` that changes a `.jsp` or `.js` file, [`.github/workflows/deploy-hetzner.yml`](.github/workflows/deploy-hetzner.yml) copies the tracked JSP and JS files to the Hetzner server and restarts the app. Java changes are not deployed by this workflow.
 
-systemctl stop mysql
-systemctl set-environment MYSQLD_OPTS="--skip-grant-tables --skip-networking"
+## More
 
-systemctl start mysql
-mysql -u root
-
-mysql> USE mysql;
-# Reading table information for completion of table and column names
-# You can turn off this feature to get a quicker startup with -A
-# Database changed
-mysql> UPDATE user SET plugin='mysql_native_password' WHERE User='root';
-# Query OK, 1 row affected (0.01 sec)
-# Rows matched: 1  Changed: 1  Warnings: 0
-
-mysql> FLUSH PRIVILEGES;
-# Query OK, 0 rows affected (0.01 sec)
-
-mysql> exit
-# Bye
-
-```
-
-#### 4.2 Check MySQL password
-
-```bash
-sudo mysql -u root -p
-
-ALTER USER 'root'@'localhost' IDENTIFIED WITH mysql_native_password BY 'passWord@123';
-COMMIT ;
-exit
-
-sudo service mysql stop
-sudo service mysql start
-
-mysql --user=root --password=$PASSWORD
-
-# mysql: [Warning] Using a password on the command line interface can be insecure.
-# Welcome to the MySQL monitor.  Commands end with ; or \g.
-# Your MySQL connection id is 9
-# Server version: 8.0.36-0ubuntu0.22.04.1 (Ubuntu)
-#
-# Copyright (c) 2000, 2024, Oracle and/or its affiliates.
-#
-# Oracle is a registered trademark of Oracle Corporation and/or its
-# affiliates. Other names may be trademarks of their respective
-# owners.
-#
-# Type 'help;' or '\h' for help. Type '\c' to clear the current input statement.
-
-mysql> exit
-
-```
-
-#### 4.3 Create poctuneurl database
-
-```bash
-
-cd db/
-
-export PASSWORD=passWord@123
-
-bash ./setup-db.sh install
-
-```
-
-### 5. Create audio folder
-
-```bash
-
-mkdir -p /home/ubuntu/audio/debug
-
-cp -f script/*.sh  /home/ubuntu/audio/
-
-```
-
-### 6. Create webrtc-source.mp3
-
-#### 6.1 Simply copy existing 10240-audio-streams-0230000.mp3 to webrtc-source.mp3
-
-```bash
-cp -f src/main/webapp/audio/10240-audio-streams-0230000.mp3  /home/ubuntu/audio/webrtc-source.mp3
-
-```
-
-#### 6.2 Or rebuild webrtc-source.mp3 from "https://demo.streamguys1.com/tuneurl"
-
-6.2 Create `/home/ubuntu/audio/rebuild-webrtc-source.mp3.sh`
-
-```bash
-# This call will be completed in approximately 600 seconds or 10 minutes.
-
-cd /home/ubuntu/audio/
-bash ./rebuild-webrtc-source.mp3.sh  1234
-
-```
-
-### 7. Create webrtc-source.wav
-
-```bash
-cd /home/ubuntu/audio/
-
-FFREPORT=file="webrtc-source.mp3.log":level=32 ffmpeg -i webrtc-source.mp3 -sample_fmt s16 -ar 10240 webrtc-source.wav
-
-```
-
-### 8. Rebuild the fingerprint module
-
-8.1 Edit Makefile and replace **/opt/java/jdk1.8.0_231** with the full path of your Java installation
-
-8.2 Run the following to create `/home/ubuntu/audio/fingerprintexec`
-
-```bash
-
-cd jni
-
-make zap && make && make do-test && make zap
-
-rm -f *.o
-rm -f fingerprintexec
-g++ -g2 -O2 -D__for_unix -D__ubuntu__ -shared -fPIC -I . -I ./cpp -I /opt/java/jdk1.8.0_231/include -I /opt/java/jdk1.8.0_231/include/linux -c cpp/main.cpp -o main.o
-g++ -g2 -O2 -D__for_unix -D__ubuntu__ -shared -fPIC -I . -I ./cpp -I /opt/java/jdk1.8.0_231/include -I /opt/java/jdk1.8.0_231/include/linux -c cpp/ArrayCoord.cpp -o ArrayCoord.o
-g++ -g2 -O2 -D__for_unix -D__ubuntu__ -shared -fPIC -I . -I ./cpp -I /opt/java/jdk1.8.0_231/include -I /opt/java/jdk1.8.0_231/include/linux -c cpp/ArrayRankFloat.cpp -o ArrayRankFloat.o
-g++ -g2 -O2 -D__for_unix -D__ubuntu__ -shared -fPIC -I . -I ./cpp -I /opt/java/jdk1.8.0_231/include -I /opt/java/jdk1.8.0_231/include/linux -c cpp/FastFourierTransform.cpp -o FastFourierTransform.o
-g++ -g2 -O2 -D__for_unix -D__ubuntu__ -shared -fPIC -I . -I ./cpp -I /opt/java/jdk1.8.0_231/include -I /opt/java/jdk1.8.0_231/include/linux -c cpp/Fingerprint.cpp -o Fingerprint.o
-g++ -g2 -O2 -D__for_unix -D__ubuntu__ -shared -fPIC -I . -I ./cpp -I /opt/java/jdk1.8.0_231/include -I /opt/java/jdk1.8.0_231/include/linux -c cpp/FingerprintManager.cpp -o FingerprintManager.o
-g++ -g2 -O2 -D__for_unix -D__ubuntu__ -shared -fPIC -I . -I ./cpp -I /opt/java/jdk1.8.0_231/include -I /opt/java/jdk1.8.0_231/include/linux -c cpp/FingerprintProperties.cpp -o FingerprintProperties.o
-g++ -g2 -O2 -D__for_unix -D__ubuntu__ -shared -fPIC -I . -I ./cpp -I /opt/java/jdk1.8.0_231/include -I /opt/java/jdk1.8.0_231/include/linux -c cpp/FingerprintSimilarityComputer.cpp -o FingerprintSimilarityComputer.o
-g++ -g2 -O2 -D__for_unix -D__ubuntu__ -shared -fPIC -I . -I ./cpp -I /opt/java/jdk1.8.0_231/include -I /opt/java/jdk1.8.0_231/include/linux -c cpp/MapRankInteger.cpp -o MapRankInteger.o
-g++ -g2 -O2 -D__for_unix -D__ubuntu__ -shared -fPIC -I . -I ./cpp -I /opt/java/jdk1.8.0_231/include -I /opt/java/jdk1.8.0_231/include/linux -c cpp/PairManager.cpp -o PairManager.o
-g++ -g2 -O2 -D__for_unix -D__ubuntu__ -shared -fPIC -I . -I ./cpp -I /opt/java/jdk1.8.0_231/include -I /opt/java/jdk1.8.0_231/include/linux -c cpp/QuickSortInteger.cpp -o QuickSortInteger.o
-g++ -g2 -O2 -D__for_unix -D__ubuntu__ -shared -fPIC -I . -I ./cpp -I /opt/java/jdk1.8.0_231/include -I /opt/java/jdk1.8.0_231/include/linux -c cpp/RobustIntensityProcessor.cpp -o RobustIntensityProcessor.o
-g++ -g2 -O2 -D__for_unix -D__ubuntu__ -shared -fPIC -I . -I ./cpp -I /opt/java/jdk1.8.0_231/include -I /opt/java/jdk1.8.0_231/include/linux -c cpp/Spectrogram.cpp -o Spectrogram.o
-g++ -g2 -O2 -D__for_unix -D__ubuntu__ -shared -fPIC -I . -I ./cpp -I /opt/java/jdk1.8.0_231/include -I /opt/java/jdk1.8.0_231/include/linux -c cpp/WindowFunction.cpp -o WindowFunction.o
-g++ -L /usr/lib -lm -lstdc++ -o fingerprintexec main.o ArrayCoord.o ArrayRankFloat.o FastFourierTransform.o Fingerprint.o FingerprintManager.o FingerprintProperties.o FingerprintSimilarityComputer.o MapRankInteger.o PairManager.o QuickSortInteger.o RobustIntensityProcessor.o Spectrogram.o WindowFunction.o 
-chmod +x /home/ubuntu/audio/fingerprintexec
-chmod +x /home/ubuntu/audio/runExternalFingerprintModule.sh
-Test for jsExtractFingerprint
-fingerprintexec fingerprint < fingerprint-test.txt > fingerprint-result.txt
-Test for jsCompareFingerprint
-fingerprintexec < fingerprint-comparison-test.txt
-{"mostSimilarFramePosition":"-25","mostSimilarStartTime":"-0.775","score":"0.000158755","similarity":"0.000158755"}
-rm -f *.o
-rm -f fingerprintexec
-
-```
-
-
-### 9. TuneUrl-POC architecture
-
-[TuneUrl-POC-architecture](docs/TuneUrl-POC-architecture-latest.pdf)
-
-
-[About OneSecondAudioStreamController](docs/OneSecondAudioStreamController.md)
+- [TuneURL POC architecture (PDF)](docs/TuneUrl-POC-architecture-latest.pdf)
+- [How the matching code works (2024 notes)](docs/OneSecondAudioStreamController.md)
